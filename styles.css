@@ -124,3 +124,18 @@
   color: var(--text-faint);
   font-style: italic;
 }
+
+.property-values-browser__refresh,
+.property-values-browser__excluded-toggle {
+  flex: 0 0 auto;
+}
+
+.property-values-browser__excluded-toggle.is-active {
+  color: var(--interactive-accent);
+}
+
+.property-values-browser__excluded-note {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  padding: 0 var(--size-4-3) var(--size-4-1);
+}

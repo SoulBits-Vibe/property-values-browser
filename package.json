@@ -1,6 +1,6 @@
 {
   "name": "property-values-browser",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "Browse Obsidian frontmatter properties and their distinct values with counts.",
   "main": "main.js",
   "scripts": {

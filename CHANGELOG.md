@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Hide notes in Obsidian's Excluded files list (Settings → Files and links), matching what Search hides. On by default, with an eye toggle next to refresh that remembers your choice.
+- Show how many notes are hidden under the filter.
+- Rename and delete still update notes in excluded files, and the confirmation lists them separately.
+
 ## 0.3.2
 
 - Fix a typings issue that made the community review linter flag Object.entries.

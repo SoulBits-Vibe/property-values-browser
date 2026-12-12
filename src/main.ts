@@ -44,10 +44,21 @@ interface VisibleProperty extends RenderedProperty {
   forceExpanded: boolean;
 }
 
+interface PropertyValuesBrowserSettings {
+  hideExcludedFiles: boolean;
+}
+
+const DEFAULT_SETTINGS: PropertyValuesBrowserSettings = {
+  hideExcludedFiles: true
+};
+
 export default class PropertyValuesBrowserPlugin extends Plugin {
+  settings: PropertyValuesBrowserSettings = { ...DEFAULT_SETTINGS };
   private refreshTimer: number | null = null;
 
   async onload() {
+    await this.loadSettings();
+
     this.registerView(
       VIEW_TYPE_PROPERTY_VALUES,
       (leaf) => new PropertyValuesBrowserView(leaf, this)
@@ -70,6 +81,20 @@ export default class PropertyValuesBrowserPlugin extends Plugin {
         this.scheduleRefresh();
       })
     );
+  }
+
+  async loadSettings() {
+    const data: unknown = await this.loadData();
+    const saved = isRecord(data) ? data : {};
+    this.settings = {
+      hideExcludedFiles: typeof saved.hideExcludedFiles === "boolean"
+        ? saved.hideExcludedFiles
+        : DEFAULT_SETTINGS.hideExcludedFiles
+    };
+  }
+
+  async saveSettings() {
+    await this.saveData(this.settings);
   }
 
   onunload() {
@@ -119,6 +144,8 @@ class PropertyValuesBrowserView extends ItemView {
   private stats: RenderedProperty[] = [];
   private listEl!: HTMLElement;
   private filterEl!: HTMLInputElement;
+  private excludedToggleEl!: HTMLButtonElement;
+  private excludedNoteEl!: HTMLElement;
 
   constructor(leaf: WorkspaceLeaf, plugin: PropertyValuesBrowserPlugin) {
     super(leaf);
@@ -165,6 +192,16 @@ class PropertyValuesBrowserView extends ItemView {
     setIcon(refreshButton, "refresh-cw");
     refreshButton.addEventListener("click", () => this.rebuildAndRender(true));
 
+    this.excludedToggleEl = headerEl.createEl("button", {
+      cls: "clickable-icon property-values-browser__excluded-toggle"
+    });
+    this.updateExcludedToggle();
+    this.excludedToggleEl.addEventListener("click", () => {
+      void this.toggleHideExcluded();
+    });
+
+    this.excludedNoteEl = container.createDiv("property-values-browser__excluded-note");
+
     this.listEl = container.createDiv("property-values-browser__list");
     this.rebuildAndRender();
   }
@@ -173,8 +210,43 @@ class PropertyValuesBrowserView extends ItemView {
     this.containerEl.children[1].empty();
   }
 
+  private get hideExcluded() {
+    return this.plugin.settings.hideExcludedFiles;
+  }
+
+  private async toggleHideExcluded() {
+    this.plugin.settings.hideExcludedFiles = !this.plugin.settings.hideExcludedFiles;
+    await this.plugin.saveSettings();
+    this.updateExcludedToggle();
+    this.rebuildAndRender();
+  }
+
+  private updateExcludedToggle() {
+    const hiding = this.hideExcluded;
+    setIcon(this.excludedToggleEl, hiding ? "eye-off" : "eye");
+    this.excludedToggleEl.toggleClass("is-active", hiding);
+    this.excludedToggleEl.setAttr(
+      "aria-label",
+      hiding
+        ? "Hiding excluded files (Settings → Files and links). Click to show them."
+        : "Showing excluded files. Click to hide them."
+    );
+  }
+
+  private updateExcludedNote() {
+    const hiddenCount = this.hideExcluded ? countExcludedNotes(this.app) : 0;
+    this.excludedNoteEl.empty();
+    this.excludedNoteEl.toggle(hiddenCount > 0);
+    if (hiddenCount > 0) {
+      this.excludedNoteEl.setText(
+        `${hiddenCount} ${hiddenCount === 1 ? "note" : "notes"} in excluded files hidden`
+      );
+    }
+  }
+
   rebuildAndRender(showNotice = false) {
-    this.stats = collectPropertyStats(this.app);
+    this.stats = collectPropertyStats(this.app, this.hideExcluded);
+    this.updateExcludedNote();
     this.render();
 
     if (showNotice) {
@@ -287,7 +359,7 @@ class PropertyValuesBrowserView extends ItemView {
         .setTitle("Rename property")
         .setIcon("pencil")
         .onClick(() => {
-          new RenamePropertyModal(this.app, property.name, async (newName) => {
+          new RenamePropertyModal(this.app, property.name, this.hideExcluded, async (newName) => {
             await this.renameProperty(property.name, newName);
           }).open();
         });
@@ -298,7 +370,8 @@ class PropertyValuesBrowserView extends ItemView {
         .setIcon("trash")
         .setWarning(true)
         .onClick(() => {
-          new DeletePropertyModal(this.app, property.name, property.count, async () => {
+          const files = getFilesWithProperty(this.app, property.name);
+          new DeletePropertyModal(this.app, property.name, describeNoteCount(this.app, files, this.hideExcluded), async () => {
             await this.deleteProperty(property.name);
           }).open();
         });
@@ -393,7 +466,7 @@ class PropertyValuesBrowserView extends ItemView {
         .setTitle("Rename value")
         .setIcon("pencil")
         .onClick(() => {
-          new RenameValueModal(this.app, propertyName, value, label, async (newValue) => {
+          new RenameValueModal(this.app, propertyName, value, label, this.hideExcluded, async (newValue) => {
             await this.renameValue(propertyName, value, label, newValue);
           }).open();
         });
@@ -404,7 +477,8 @@ class PropertyValuesBrowserView extends ItemView {
         .setIcon("trash")
         .setWarning(true)
         .onClick(() => {
-          new DeleteValueModal(this.app, propertyName, label, count, async () => {
+          const files = getFilesWithPropertyValue(this.app, propertyName, value);
+          new DeleteValueModal(this.app, propertyName, label, describeNoteCount(this.app, files, this.hideExcluded), async () => {
             await this.deleteValue(propertyName, value, label);
           }).open();
         });
@@ -519,13 +593,13 @@ class PropertyValuesBrowserView extends ItemView {
 
 class DeletePropertyModal extends Modal {
   private readonly propertyName: string;
-  private readonly noteCount: number;
+  private readonly noteCountText: string;
   private readonly onConfirm: () => Promise<void>;
 
-  constructor(app: App, propertyName: string, noteCount: number, onConfirm: () => Promise<void>) {
+  constructor(app: App, propertyName: string, noteCountText: string, onConfirm: () => Promise<void>) {
     super(app);
     this.propertyName = propertyName;
-    this.noteCount = noteCount;
+    this.noteCountText = noteCountText;
     this.onConfirm = onConfirm;
   }
 
@@ -538,7 +612,7 @@ class DeletePropertyModal extends Modal {
     });
     this.contentEl.createEl("p", {
       cls: "property-values-browser__modal-warning",
-      text: `This removes the property from ${this.noteCount} ${this.noteCount === 1 ? "note" : "notes"}. Note contents are not deleted.`
+      text: `This removes the property from ${this.noteCountText}. Note contents are not deleted.`
     });
 
     const buttonRow = this.contentEl.createDiv("property-values-browser__modal-buttons");
@@ -559,14 +633,14 @@ class DeletePropertyModal extends Modal {
 class DeleteValueModal extends Modal {
   private readonly propertyName: string;
   private readonly valueLabel: string;
-  private readonly noteCount: number;
+  private readonly noteCountText: string;
   private readonly onConfirm: () => Promise<void>;
 
-  constructor(app: App, propertyName: string, valueLabel: string, noteCount: number, onConfirm: () => Promise<void>) {
+  constructor(app: App, propertyName: string, valueLabel: string, noteCountText: string, onConfirm: () => Promise<void>) {
     super(app);
     this.propertyName = propertyName;
     this.valueLabel = valueLabel;
-    this.noteCount = noteCount;
+    this.noteCountText = noteCountText;
     this.onConfirm = onConfirm;
   }
 
@@ -579,7 +653,7 @@ class DeleteValueModal extends Modal {
     });
     this.contentEl.createEl("p", {
       cls: "property-values-browser__modal-warning",
-      text: `This removes the value from ${this.noteCount} ${this.noteCount === 1 ? "note" : "notes"}. If it is the only value, the property is removed from that note.`
+      text: `This removes the value from ${this.noteCountText}. If it is the only value, the property is removed from that note.`
     });
 
     const buttonRow = this.contentEl.createDiv("property-values-browser__modal-buttons");
@@ -601,6 +675,7 @@ class RenameValueModal extends Modal {
   private readonly propertyName: string;
   private readonly currentValue: string;
   private readonly currentLabel: string;
+  private readonly hideExcluded: boolean;
   private readonly onConfirm: (newValue: string) => Promise<void>;
   private inputEl!: HTMLInputElement;
   private statusEl!: HTMLParagraphElement;
@@ -611,12 +686,14 @@ class RenameValueModal extends Modal {
     propertyName: string,
     currentValue: string,
     currentLabel: string,
+    hideExcluded: boolean,
     onConfirm: (newValue: string) => Promise<void>
   ) {
     super(app);
     this.propertyName = propertyName;
     this.currentValue = currentValue;
     this.currentLabel = currentLabel;
+    this.hideExcluded = hideExcluded;
     this.onConfirm = onConfirm;
   }
 
@@ -695,17 +772,17 @@ class RenameValueModal extends Modal {
       return;
     }
 
-    const sourceCount = getFilesWithPropertyValue(this.app, this.propertyName, this.currentValue).length;
-    const targetCount = getFilesWithPropertyValue(this.app, this.propertyName, newValue).length;
-    const sourceLabel = sourceCount === 1 ? "note" : "notes";
+    const sourceFiles = getFilesWithPropertyValue(this.app, this.propertyName, this.currentValue);
+    const targetFiles = getFilesWithPropertyValue(this.app, this.propertyName, newValue);
+    const sourceText = describeNoteCount(this.app, sourceFiles, this.hideExcluded);
 
-    if (targetCount > 0) {
-      const targetLabel = targetCount === 1 ? "note" : "notes";
+    if (targetFiles.length > 0) {
+      const targetText = describeNoteCount(this.app, targetFiles, this.hideExcluded);
       this.statusEl.setText(
-        `"${newValue}" already exists in ${targetCount} ${targetLabel}. This will merge them and update ${sourceCount} ${sourceLabel}. Lists that already have both will keep a single "${newValue}".`
+        `"${newValue}" already exists in ${targetText}. This will merge them and update ${sourceText}. Lists that already have both will keep a single "${newValue}".`
       );
     } else {
-      this.statusEl.setText(`This changes the value in ${sourceCount} ${sourceLabel}.`);
+      this.statusEl.setText(`This changes the value in ${sourceText}.`);
     }
 
     this.renameButton.setDisabled(false);
@@ -724,14 +801,16 @@ class RenameValueModal extends Modal {
 
 class RenamePropertyModal extends Modal {
   private readonly propertyName: string;
+  private readonly hideExcluded: boolean;
   private readonly onConfirm: (newName: string) => Promise<void>;
   private inputEl!: HTMLInputElement;
   private statusEl!: HTMLParagraphElement;
   private renameButton!: ButtonComponent;
 
-  constructor(app: App, propertyName: string, onConfirm: (newName: string) => Promise<void>) {
+  constructor(app: App, propertyName: string, hideExcluded: boolean, onConfirm: (newName: string) => Promise<void>) {
     super(app);
     this.propertyName = propertyName;
+    this.hideExcluded = hideExcluded;
     this.onConfirm = onConfirm;
   }
 
@@ -806,17 +885,17 @@ class RenamePropertyModal extends Modal {
       return;
     }
 
-    const sourceCount = getFilesWithProperty(this.app, this.propertyName).length;
-    const targetCount = getFilesWithProperty(this.app, newName).length;
-    const sourceLabel = sourceCount === 1 ? "note" : "notes";
+    const sourceFiles = getFilesWithProperty(this.app, this.propertyName);
+    const targetFiles = getFilesWithProperty(this.app, newName);
+    const sourceText = describeNoteCount(this.app, sourceFiles, this.hideExcluded);
 
-    if (targetCount > 0) {
-      const targetLabel = targetCount === 1 ? "note" : "notes";
+    if (targetFiles.length > 0) {
+      const targetText = describeNoteCount(this.app, targetFiles, this.hideExcluded);
       this.statusEl.setText(
-        `"${newName}" already exists in ${targetCount} ${targetLabel}. This will merge them and update ${sourceCount} ${sourceLabel}. Notes that already have both keys will keep one combined, de-duplicated list.`
+        `"${newName}" already exists in ${targetText}. This will merge them and update ${sourceText}. Notes that already have both keys will keep one combined, de-duplicated list.`
       );
     } else {
-      this.statusEl.setText(`This changes the property name in ${sourceCount} ${sourceLabel}.`);
+      this.statusEl.setText(`This changes the property name in ${sourceText}.`);
     }
 
     this.renameButton.setDisabled(false);
@@ -833,10 +912,11 @@ class RenamePropertyModal extends Modal {
   }
 }
 
-function collectPropertyStats(app: App): RenderedProperty[] {
+function collectPropertyStats(app: App, hideExcluded: boolean): RenderedProperty[] {
   const properties = new Map<string, PropertyStats>();
 
   for (const file of app.vault.getMarkdownFiles()) {
+    if (hideExcluded && isExcludedFile(app, file)) continue;
     addFileFrontmatter(properties, file, app);
   }
 
@@ -848,6 +928,64 @@ function collectPropertyStats(app: App): RenderedProperty[] {
       values: Array.from(property.values.entries()).sort(sortValueEntries)
     }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+// Follows Obsidian's own "Excluded files" list (Settings → Files and links),
+// matching exactly what Obsidian itself treats as excluded. Obsidian does not
+// document this API, so every lookup is guarded.
+function isExcludedFile(app: App, file: TFile): boolean {
+  const cache: object = app.metadataCache;
+  const isUserIgnored = getUnknownProperty(cache, "isUserIgnored");
+  if (typeof isUserIgnored === "function") {
+    return (isUserIgnored as (path: string) => unknown).call(cache, file.path) === true;
+  }
+
+  // Fallback if Obsidian ever removes isUserIgnored: the same two entry types
+  // Obsidian accepts, plain path prefixes and /regex/ entries.
+  return getExcludedFilters(app).some((filter) => matchesExcludedFilter(file.path, filter));
+}
+
+function getExcludedFilters(app: App): string[] {
+  const vault: object = app.vault;
+  const getConfig = getUnknownProperty(vault, "getConfig");
+  if (typeof getConfig !== "function") {
+    return [];
+  }
+
+  const filters: unknown = (getConfig as (key: string) => unknown).call(vault, "userIgnoreFilters");
+  return Array.isArray(filters)
+    ? filters.filter((filter): filter is string => typeof filter === "string" && filter !== "")
+    : [];
+}
+
+function matchesExcludedFilter(path: string, filter: string): boolean {
+  if (filter.length > 2 && filter.startsWith("/") && filter.endsWith("/")) {
+    try {
+      return new RegExp(filter.slice(1, -1)).test(path);
+    } catch {
+      return false;
+    }
+  }
+
+  return path.startsWith(filter);
+}
+
+function countExcludedNotes(app: App): number {
+  return app.vault.getMarkdownFiles().filter((file) => isExcludedFile(app, file)).length;
+}
+
+function describeNoteCount(app: App, files: TFile[], hideExcluded: boolean): string {
+  const plural = (count: number) => `${count} ${count === 1 ? "note" : "notes"}`;
+  if (!hideExcluded) {
+    return plural(files.length);
+  }
+
+  const excludedCount = files.filter((file) => isExcludedFile(app, file)).length;
+  if (excludedCount === 0) {
+    return plural(files.length);
+  }
+
+  return `${plural(files.length - excludedCount)}, plus ${excludedCount} in excluded files`;
 }
 
 function getFilesWithProperty(app: App, propertyName: string): TFile[] {
